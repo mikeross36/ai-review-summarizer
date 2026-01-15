@@ -28,6 +28,10 @@ export const getReviews = async (
   req: Request,
   res: Response<GetReviewsResponseType | { error: string }>
 ) => {
+  if (!prisma) {
+    logger.error("Prisma client not provided");
+    return;
+  }
   try {
     const productId = getProductId(req, res);
     if (productId === null) return;
@@ -43,6 +47,9 @@ export const getReviews = async (
     const summaryContent = await prisma.summary.findFirst({
       where: { productId, expiresAt: { gt: new Date() } },
     });
+    if (!summaryContent) {
+      logger.warn("Summary for review not generated or expired");
+    }
     return res.status(200).json({
       summary: summaryContent?.content ?? null,
       reviews,
@@ -74,10 +81,10 @@ export const summarizeReviews = async (
     const productId = getProductId(req, res);
     if (productId === null) return;
 
-    const product = await prisma.product.findUnique({
+    const productExists = await prisma.product.findUnique({
       where: { id: productId },
     });
-    if (!product) {
+    if (!productExists) {
       return res.status(404).json({ error: "Product not found" });
     }
     const reviews = await prisma.review.findMany({
@@ -89,16 +96,17 @@ export const summarizeReviews = async (
         .status(400)
         .json({ error: "There are no reviews to summarize" });
     }
+    const joinedReviews = reviews
+      .map((review) => review.content)
+      .slice(0, 10)
+      .join("\n\n");
+
     const existingSummary = await prisma.summary.findFirst({
       where: { productId, expiresAt: { gt: new Date() } },
     });
     if (existingSummary) {
       return res.status(200).json({ summary: existingSummary.content });
     }
-    const joinedReviews = reviews
-      .map((review) => review.content)
-      .slice(0, 10)
-      .join("\n\n");
     // +++ USING GPT-4.1 OpenAI MODEL ***
     // const instructions = summarizeText.replace(
     //   "{{joinedReviews}}",
@@ -110,6 +118,7 @@ export const summarizeReviews = async (
     //   temperature: 0.2,
     //   max_output_tokens: 500,
     // });
+
     // *** USING HUGGINGFACE OPEN SOURCE MODEL ***
     const summary = await summarize(joinedReviews);
     if (!summary) {
